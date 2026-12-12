@@ -152,8 +152,8 @@ export async function GET() {
     // default del código (paula.ts). Antes el rótulo decía gpt-4.1-mini aunque
     // el default real del código fuera Gemini. Solo se corrige el rótulo: el
     // modelo lo decide la variable de EasyPanel.
-    modelo: process.env.PAULA_MODEL || 'google/gemini-3.7-flash (por defecto)',
-    modelo_extractor: process.env.PAULA_EXTRACT_MODEL || 'google/gemini-3.7-flash (por defecto)',
+    modelo: process.env.PAULA_MODEL || 'anthropic/claude-haiku-5.5 (por defecto)',
+    modelo_extractor: process.env.PAULA_EXTRACT_MODEL || 'anthropic/claude-haiku-5.5 (por defecto)',
     prompt: promptV2 ? 'v2' : 'v1 (rollback)',
     // 🎁 El acceso gratis solo está escrito entero en el prompt v2. Si alguien
     // quita PAULA_PROMPT=v2 mientras es gratis, el v1 todavía trae ejemplos de

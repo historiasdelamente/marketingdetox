@@ -28,6 +28,7 @@ import { TZ_COLOMBIA, detectarPais, fechaLarga, hora12, paisPorIso } from '@/lib
 import { precioLocal, tasas } from '@/lib/whatsapp/moneda';
 import type { TablaTasas } from '@/lib/whatsapp/programa';
 import { APEGO, bloqueContextoApego, proximoEncuentro } from '@/lib/whatsapp/apego-detox';
+import { esNegativa, modeloPaula, parametrosDelModelo } from '@/lib/whatsapp/modelo';
 import { accesoGratis } from '@/lib/whatsapp/programa';
 
 export const dynamic = 'force-dynamic';
@@ -276,17 +277,22 @@ Responde SOLO con el mensaje final (o NO_ENVIAR). Nada de explicaciones.`;
         'X-Title': 'Paula - Recordatorios',
       },
       body: JSON.stringify({
-        model: process.env.PAULA_MODEL || 'openai/gpt-4.1',
+        // El mismo modelo que Paula (Claude Haiku 5.5 desde el 2026-12-12) y
+        // con los parámetros que acepta: sin temperatura si es Claude.
+        model: modeloPaula(),
         messages: [
           { role: 'system', content: sys },
           { role: 'user', content: contexto },
         ],
-        max_tokens: 320,
-        temperature: 0.7,
+        // Techo, no compra: si el modelo razona, 320 cortaba el mensaje.
+        max_tokens: 1200,
+        ...parametrosDelModelo(modeloPaula(), 0.7),
       }),
     });
     if (!response.ok) return null;
     const data = await response.json();
+    // Si el modelo se negó, se usa el copy fijo.
+    if (esNegativa(data.choices?.[0])) return null;
     let texto: string = (data.choices?.[0]?.message?.content || '').trim();
 
     // Validación dura: si no cumple, se usa el copy fijo.

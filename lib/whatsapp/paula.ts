@@ -26,6 +26,7 @@ import {
   bloqueContexto,
   cifrasLocalesValidas,
   diasTallerPara,
+  linkJavier,
   precioApego,
   type TablaTasas,
 } from './programa';
@@ -33,6 +34,15 @@ import { normalizarCanal, normalizarNegritas, telefonoDeManyChat } from './manyc
 import { PAISES, detectarPais, esTelefonoReal, paisDeElla, paisPorIso } from './paises';
 import { precioLocal, tasas } from './moneda';
 import { MARCA_SILENCIO, buildSystemPromptV2, esPromptV2, puedeCallar } from './prompt-v2';
+import {
+  MARCA_NEGATIVA,
+  esNegativa,
+  historialParaModelo,
+  leerJsonDelModelo,
+  modeloExtractor,
+  modeloPaula,
+  parametrosDelModelo,
+} from './modelo';
 
 // ============================================================================
 // PAULA — CERRADORA DE APEGO DETOX
@@ -1627,10 +1637,11 @@ async function extraerDatos(
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) return null;
 
-  // ⚠️ El default cambió a Gemini el 2026-08-14, cuando producción ya corría
-  // con él (PAULA_EXTRACT_MODEL en EasyPanel). Un default distinto del modelo
-  // real es la bomba de tiempo que ya explotó una vez con el tope de tokens.
-  const model = process.env.PAULA_EXTRACT_MODEL || 'google/gemini-3.7-flash';
+  // ⚠️ El default sigue al de producción (PAULA_EXTRACT_MODEL en EasyPanel):
+  // Gemini desde el 2026-08-14, Claude Haiku 5.5 desde el 2026-12-12 (ver
+  // modelo.ts). Un default distinto del modelo real es la bomba de tiempo que
+  // ya explotó una vez con el tope de tokens.
+  const model = modeloExtractor();
   const contexto = [...history.slice(-8), { role: 'user', content: userMessage }]
     .map((m) => `${m.role === 'user' ? 'ELLA' : 'PAULA'}: ${m.content}`)
     .join('\n');
@@ -1678,7 +1689,8 @@ async function extraerDatos(
         // SILENCIO — se perdían nombre, país y resumen sin ningún síntoma.
         // Es el mismo fallo del mensaje cortado de Nidia, en versión invisible.
         max_tokens: 1000,
-        temperature: 0,
+        // Sin temperatura para Claude (la rechaza): ver modelo.ts.
+        ...parametrosDelModelo(model, 0),
         response_format: { type: 'json_object' },
       }),
       signal: AbortSignal.timeout(20000),
@@ -1686,7 +1698,8 @@ async function extraerDatos(
     if (!response.ok) return null;
     const data = await response.json();
     const raw = data.choices?.[0]?.message?.content || '{}';
-    const parsed = JSON.parse(raw) as { nombre?: unknown; pais?: unknown; resumen?: unknown };
+    // Tolerante: Claude a veces envuelve el JSON en ```json … ```.
+    const parsed = leerJsonDelModelo(raw) as { nombre?: unknown; pais?: unknown; resumen?: unknown };
 
     const nombre =
       typeof parsed.nombre === 'string' && parsed.nombre.trim().length >= 2
@@ -1708,6 +1721,24 @@ async function extraerDatos(
   } catch {
     return null;
   }
+}
+
+// --- Cuando el modelo no contesta ---
+
+/**
+ * Lo que ella recibe si el modelo se niega o no devuelve nada. Texto fijo, sin
+ * venta ni precio, con el WhatsApp de Javier en su propio renglón. En crisis,
+ * primero las líneas de emergencia de su país.
+ */
+export function respuestaSinModelo(enCrisis: boolean): string {
+  if (enCrisis) {
+    return (
+      'Te leí, y lo que estás viviendo es muy serio. Si estás en peligro ahora mismo, llama a la línea de emergencias de tu país.\n\n' +
+      'Puedes escribirle directo a Javier Vieira:\n\n' +
+      linkJavier('terapia')
+    );
+  }
+  return 'Te leí. Esto prefiero que lo veas directo con Javier Vieira; escríbele aquí:\n\n' + linkJavier('general');
 }
 
 // --- OpenRouter API Call ---
@@ -1741,7 +1772,10 @@ export async function callOpenRouter(systemPrompt: string, messages: Array<{ rol
   // modelo desde el panel, y un default desalineado con producción es lo que
   // dejó el tope de tokens en 512 mientras el modelo real razonaba (mensaje
   // cortado de Nidia, 2026-08-09).
-  const model = process.env.PAULA_MODEL || 'google/gemini-3.7-flash';
+  //
+  // 📌 2026-12-12: el modelo pasa a Claude Haiku 5.5 por decisión de Javier.
+  // Cuál es y qué parámetros acepta lo decide modelo.ts, en un solo sitio.
+  const model = modeloPaula();
   // ⚠️ EL TOPE TIENE QUE SUBIR SI EL MODELO PIENSA ANTES DE ESCRIBIR.
   //
   // 512 alcanzaba de sobra para gpt-4.1-mini, que escribe directo. Probando
@@ -1781,9 +1815,11 @@ export async function callOpenRouter(systemPrompt: string, messages: Array<{ rol
   const maxTokens = Number(process.env.PAULA_MAX_TOKENS) || 2048;
   const body = JSON.stringify({
     model,
-    messages: [{ role: 'system', content: systemPrompt }, ...messages],
+    messages: [{ role: 'system', content: systemPrompt }, ...historialParaModelo(model, messages)],
     max_tokens: maxTokens,
-    temperature: 0.7,
+    // Gemini/GPT: temperatura 0.7 como siempre. Claude: sin temperatura (la
+    // rechaza) y con poco razonamiento (ver modelo.ts).
+    ...parametrosDelModelo(model, 0.7),
   });
 
   // Reintento + timeout: OpenRouter (tras Cloudflare) a veces da ConnectTimeout.
@@ -1826,6 +1862,8 @@ export async function callOpenRouter(systemPrompt: string, messages: Array<{ rol
         costo: data.usage?.cost ?? null,
         fin: data.choices?.[0]?.native_finish_reason ?? data.choices?.[0]?.finish_reason ?? null,
       };
+      // Si el modelo se negó, lo que trae no es un mensaje para ella.
+      if (esNegativa(data.choices?.[0])) return MARCA_NEGATIVA;
       return data.choices[0]?.message?.content || '';
     } catch (err) {
       lastErr = err;
@@ -1980,6 +2018,15 @@ export async function processPaulaMessage(
   const messages = [...history, { role: 'user', content: userMessage }];
   let paulaResponse = await callOpenRouter(systemPrompt, messages);
 
+  // 4-. LA NEGATIVA O EL VACÍO. Si el modelo se negó (filtro de seguridad de
+  // Claude) o devolvió nada, ella NO se queda sin respuesta: un mensaje fijo y
+  // cálido que la manda directo al WhatsApp de Javier. En crisis, primero su
+  // seguridad. Nada de venta aquí.
+  if (paulaResponse === MARCA_NEGATIVA || paulaResponse.trim() === '') {
+    console.warn('[Paula modelo]', manychatId, paulaResponse === MARCA_NEGATIVA ? 'negativa del modelo' : 'respuesta vacía');
+    paulaResponse = respuestaSinModelo(handoff === 'crisis');
+  }
+
   // 4a. [SILENCIO] — el camino de no-envío (solo v2). El prompt le permite al
   // modelo proponer silencio cuando ella cierra con un emoji tras un cierre; el
   // CÓDIGO verifica la doble condición antes de conceder. El sistema viejo
@@ -2026,7 +2073,7 @@ export async function processPaulaMessage(
         { role: 'user', content: instruccionCorreccion(auditoria.hallazgos, escalon, ahora, diasTaller, cifras) },
       ]);
       const auditoria2 = auditarRespuesta(stripHiddenTags(reintento), ahora, escalon, diasTaller, cifras, userParaPrompt.name, explicandoElPrograma);
-      if (auditoria2.texto && auditoria2.hallazgos.length <= auditoria.hallazgos.length) {
+      if (reintento !== MARCA_NEGATIVA && auditoria2.texto && auditoria2.hallazgos.length <= auditoria.hallazgos.length) {
         paulaResponse = reintento;
         auditoria = auditoria2;
       }

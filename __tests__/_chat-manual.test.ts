@@ -109,7 +109,7 @@ describe('conversación manual con Paula', () => {
     const ahora = process.env.AHORA ? new Date(process.env.AHORA) : new Date();
     const gratis = accesoGratis(ahora);
     const out: string[] = [];
-    out.push(`🤖 MODELO: ${process.env.PAULA_MODEL || 'google/gemini-3.7-flash (por defecto)'} · ${gratis ? 'ACCESO GRATIS' : 'modo de pago'} · prompt ${process.env.PAULA_PROMPT === 'v2' ? 'v2' : 'v1'}`);
+    out.push(`🤖 MODELO: ${process.env.PAULA_MODEL || 'anthropic/claude-haiku-5.5 (por defecto)'} · ${gratis ? 'ACCESO GRATIS' : 'modo de pago'} · prompt ${process.env.PAULA_PROMPT === 'v2' ? 'v2' : 'v1'}`);
 
     const handoff = motivoHandoff(mensaje, ahora);
     const escalon = escalonDe();
@@ -153,6 +153,16 @@ describe('conversación manual con Paula', () => {
     const mensajes = [...estado.historial, { role: 'user', content: mensaje }];
     let respuesta = await callOpenRouter(systemPrompt, mensajes);
     out.push(uso('1ª llamada'));
+
+    // La negativa o el vacío, igual que processPaulaMessage.
+    {
+      const { MARCA_NEGATIVA } = await import('@/lib/whatsapp/modelo');
+      const { respuestaSinModelo } = await import('@/lib/whatsapp/paula');
+      if (respuesta === MARCA_NEGATIVA || respuesta.trim() === '') {
+        out.push(`🚫 EL MODELO ${respuesta === MARCA_NEGATIVA ? 'SE NEGÓ' : 'NO DEVOLVIÓ NADA'} → mensaje fijo con el WhatsApp de Javier`);
+        respuesta = respuestaSinModelo(handoff === 'crisis');
+      }
+    }
 
     // [SILENCIO] (solo v2) — el mismo tratamiento que processPaulaMessage: el
     // código verifica la doble condición antes de conceder el no-envío.
@@ -198,7 +208,7 @@ describe('conversación manual con Paula', () => {
       ]);
       out.push(uso('reintento'));
       const segunda = auditarRespuesta(sinMarcas(reintento), ahora, escalon, diasTaller, cifras, estado.usuaria.name, explicandoElPrograma);
-      if (segunda.texto && segunda.hallazgos.length <= auditoria.hallazgos.length) {
+      if (reintento !== '[NEGATIVA_DEL_MODELO]' && segunda.texto && segunda.hallazgos.length <= auditoria.hallazgos.length) {
         respuesta = reintento;
         auditoria = segunda;
       }
