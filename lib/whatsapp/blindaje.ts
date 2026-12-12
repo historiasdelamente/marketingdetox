@@ -35,7 +35,14 @@ import {
 // el reintento no se disparaba nunca.
 import { globosDe } from './manychat';
 import { PREGUNTA_FRENO } from './guion';
-import { APEGO_DETOX, precioApego, linkJavier as linkJavierPorMotivo, type MotivoContactoJavier } from './programa';
+import {
+  APEGO_DETOX,
+  accesoGratis,
+  precioApego,
+  linkJavier as linkJavierPorMotivo,
+  type MotivoContactoJavier,
+} from './programa';
+import { CORRECCION_GRATIS, handoffAccesoGratis, handoffPagoEnGratis, handoffYaEntroGratis } from './textos-gratis';
 
 /** En qué está vendiendo Paula. Hoy solo hay una cosa. */
 export type ModoVenta = Escalon;
@@ -58,6 +65,7 @@ export type Hallazgo = {
     | 'pide_permiso'
     | 'vinetas'
     | 'javier_a_toda_hora'
+    | 'dinero_en_gratis'
     | 'demasiado_largo';
   detalle: string;
 };
@@ -120,6 +128,14 @@ const URL_RE = /https?:\/\/[^\s<>()"']+/gi;
 // estaba bien. Visto en el simulador el 2026-08-09.
 const CLASE_RETIRADA =
   /clase\s+del\s+jueves|la\s+clase\s+en\s+vivo\s+del|recuperando\s+mi\s+ser|volver\s+a\s+m[íi]\b|te\s+espero\s+el\s+jueves|(?<![\d.])25\.?000(?!\d|[.,]\d)|\b7\s*(?:usd|d[óo]lares)|(?<![\d.])120\s*(?:mxn|pesos\s+mexicanos)|volver-a-mi/i;
+
+// 🎁 Mientras es gratis, el cierre ES invitarla al próximo taller, y uno de los
+// dos es el jueves: «te espero el jueves» deja de ser la clase vieja. El resto
+// del patrón sí nombra el producto retirado y sigue igual.
+const CLASE_RETIRADA_EN_GRATIS = new RegExp(
+  CLASE_RETIRADA.source.replace('|te\\s+espero\\s+el\\s+jueves', ''),
+  CLASE_RETIRADA.flags,
+);
 
 // La clase era el único sitio donde Nequi tenía sentido. Skool cobra con
 // tarjeta y nadie recibe transferencias: si Paula da un número de Nequi, está
@@ -207,10 +223,53 @@ const patronesDiaInventado = (validos: string[]): RegExp[] => {
 
 // --- Reglas generales --------------------------------------------------------
 
-const URGENCIA_FALSA = /[úu]ltimo\s+cupo|queda\s+1\s+cupo|solo\s+queda\s+un\s+cupo|[úu]ltima\s+oportunidad/i;
+// ⚠️ AMPLIADA EL 2026-12-12 con el acceso gratis: «cupos limitados», «quedan
+// pocos lugares», «se agotan los cupos». Con una fecha de cierre real delante
+// (el 31 de diciembre), la tentación de inventarle escasez es mayor. La fecha
+// SÍ se puede decir; los cupos no existen.
+const URGENCIA_FALSA =
+  /[úu]ltimo\s+cupo|queda\s+1\s+cupo|solo\s+queda\s+un\s+cupo|[úu]ltima\s+oportunidad|cupos?\s+(?:son\s+|est[áa]n\s+)?limitados?|pocos\s+(?:cupos|lugares)|quedan\s+(?:pocos|\d+)\s+(?:cupos|lugares)|se\s+(?:acaban|agotan|llenan)\s+(?:los\s+)?(?:cupos|lugares)|[úu]ltimos\s+(?:cupos|lugares)/i;
 
 // Nada es gratis en este canal. Es la regla #1 de las prohibiciones de Javier.
 const PROMESA_GRATIS = /(?:te\s+(?:lo\s+)?(?:regalo|env[íi]o\s+gratis)|(?:clase|libro|curso|acceso|prueba|mes|taller)\s+gratis|gratis\s+(?:el|la|los|las)\s+(?:libro|clase|curso|taller)|sin\s+costo\s+(?:el|la)\s+(?:libro|clase|curso|taller))/i;
+
+/**
+ * 🎁 MIENTRAS EL ACCESO ES GRATIS (hasta el 31-dic-2026), «acceso gratis»,
+ * «el programa es gratis», «los talleres son gratis» son VERDAD y no pueden
+ * gastar el reintento. Siguen siendo invento: una prueba o un mes gratis (no
+ * es una prueba: es el acceso entero, hasta una fecha), lo gratis «para
+ * siempre» (lo que pase desde enero lo confirma Javier), el libro gratis y el
+ * regalo que no existe.
+ */
+const PROMESA_GRATIS_EN_GRATIS =
+  /te\s+(?:lo\s+)?(?:regalo|env[íi]o\s+gratis)|prueba\s+gratis|pru[ée]balo\s+gratis|(?:un|el|primer|1)\s+mes(?:es)?\s+gratis|libro\s+gratis|gratis\s+el\s+libro|gratis\s+(?:para\s+siempre|de\s+por\s+vida|por\s+siempre)|siempre\s+(?:va\s+a\s+ser\s+|ser[áa]\s+)?gratis|gratis\s+todo\s+el\s+a[ñn]o/i;
+
+/**
+ * 🎁 DINERO MIENTRAS ES GRATIS. Javier, 2026-12-12: hasta el 31 de diciembre
+ * Paula no dice precio, ni Stripe, ni tarjeta, ni «menos que un café», ni
+ * garantía de 7 días, ni cancelar suscripción. El historial de cada
+ * conversación vieja está lleno de esos mensajes y el modelo copia lo que ve
+ * arriba: sin este candado los repetiría.
+ *
+ * La tarjeta va aparte (ver `tarjetaEnGratis`): «entrar no pide tarjeta» es
+ * justo lo que Paula DEBE decir, así que solo se caza la tarjeta afirmada.
+ * «Precio» suelto tampoco entra: «el precio de su consulta te lo dice Javier»
+ * es correcto (eso es la terapia individual, no el programa).
+ */
+const DINERO_EN_GRATIS =
+  /\$\s?\d|\b\d+(?:[.,]\d+)?\s*(?:usd|d[óo]lares)\b|\bal\s+mes\b|\bmensual(?:es|idad|mente)?\b|\bpor\s+mes\b|suscripci[óo]n|suscrib\w*\s+(?:mensual|al\s+mes)|\bstripe\b|pasarela\s+de\s+pago|garant[íi]a|garantizad|reembols|devoluci[óo]n|te\s+devolvemos|(?:menos\s+que|lo\s+que\s+(?:vale|cuesta))\s+un\s+caf[ée]|cancel(?:a|as|ar|es)\s+(?:cuando|la\s+suscrip|tu\s+suscrip|en\s+cualquier)|pago\s+[úu]nico|un\s+solo\s+pago|precio\s+(?:bloqueado|de\s+lanzamiento|normal)/i;
+
+/** La tarjeta AFIRMADA («pones tu tarjeta», «pago con tarjeta»), no la negada. */
+function tarjetaEnGratis(texto: string): string | null {
+  for (const m of texto.matchAll(/tarjeta/gi)) {
+    const antes = texto.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
+    // «no pide tarjeta», «sin tarjeta», «ni tarjeta», «no necesitas tarjeta»
+    if (/\b(?:no|sin|ni|nunca|nada\s+de)\b[^.!?\n]*$/i.test(antes)) continue;
+    const desde = Math.max(0, (m.index ?? 0) - 20);
+    return texto.slice(desde, (m.index ?? 0) + 7).trim();
+  }
+  return null;
+}
 
 // Pedir permiso para lo obvio la cansa y delata al bot.
 // Ojo con la última alternativa: un "¿Quieres?" o "¿Te parece?" suelto al final
@@ -446,6 +505,19 @@ export function auditarRespuesta(
     return '';
   });
 
+  const gratis = accesoGratis(ahora);
+
+  // 🎁 0') DINERO MIENTRAS ES GRATIS. Va antes que todo lo de precio: en modo
+  //     gratis no hay precio correcto que comprobar, cualquier cifra sobra.
+  if (gratis) {
+    const plata =
+      out.match(DINERO_EN_GRATIS)?.[0] ??
+      tarjetaEnGratis(out) ??
+      out.match(new RegExp(CIFRA_LOCAL.source, 'i'))?.[0] ??
+      null;
+    if (plata) hallazgos.push({ tipo: 'dinero_en_gratis', detalle: plata.trim() });
+  }
+
   {
     const precio = precioApego(ahora);
 
@@ -455,7 +527,8 @@ export function auditarRespuesta(
     // moneda local, un mensaje correcto dice "20 dólares al mes, unos 80.000
     // pesos" — y sin el filtro de moneda, esos 80.000 se marcaban como precio
     // falso en cada cierre, quemando el reintento en algo que estaba bien.
-    for (const m of out.matchAll(PRECIO_MENSUAL)) {
+    // (En modo gratis esto ya lo cubre `dinero_en_gratis`: no hay precio bueno.)
+    for (const m of gratis ? [] : out.matchAll(PRECIO_MENSUAL)) {
       // Dos alternativas en el patrón ("$20 al mes" / "20 dólares al mes"),
       // así que la cifra cae en el grupo 1 o en el 2.
       const valor = Number((m[1] ?? m[2] ?? '').replace(',', '.'));
@@ -465,11 +538,11 @@ export function auditarRespuesta(
     }
 
     // 4') Suscripción vendida como pago único.
-    const unico = out.match(PAGO_UNICO);
+    const unico = gratis ? null : out.match(PAGO_UNICO);
     if (unico) hallazgos.push({ tipo: 'pago_unico', detalle: unico[0] });
 
     // 4a') UNA CONVERSIÓN QUE NO SALIÓ DEL BLOQUE DEL RELOJ.
-    if (cifrasLocales.length > 0) {
+    if (!gratis && cifrasLocales.length > 0) {
       for (const m of out.matchAll(CIFRA_LOCAL)) {
         const cifra = m[1];
         // "20 dólares… unos 65.000 pesos" — el 20 es el precio en USD y va con
@@ -484,7 +557,7 @@ export function auditarRespuesta(
     // 4b') LA CLASE RETIRADA. El historial de las conversaciones vivas está
     //      lleno de mensajes donde Paula la vendía, y el modelo copia lo que ve
     //      arriba: sin este candado seguiría ofreciéndola durante semanas.
-    const retirado = out.match(CLASE_RETIRADA) ?? out.match(NEQUI);
+    const retirado = out.match(gratis ? CLASE_RETIRADA_EN_GRATIS : CLASE_RETIRADA) ?? out.match(NEQUI);
     if (retirado) hallazgos.push({ tipo: 'producto_retirado', detalle: retirado[0] });
 
     // 5') Un día de encuentro que no existe.
@@ -514,9 +587,10 @@ export function auditarRespuesta(
     if (javier247) hallazgos.push({ tipo: 'javier_a_toda_hora', detalle: javier247[0] });
   }
 
-  // 8) Regalos que no existen (los dos escalones).
-  const gratis = out.match(PROMESA_GRATIS);
-  if (gratis) hallazgos.push({ tipo: 'promesa_gratis', detalle: gratis[0] });
+  // 8) Regalos que no existen (los dos escalones). Mientras el acceso es
+  //    gratis, decirlo NO es un regalo inventado: ver PROMESA_GRATIS_EN_GRATIS.
+  const regalo = out.match(gratis ? PROMESA_GRATIS_EN_GRATIS : PROMESA_GRATIS);
+  if (regalo) hallazgos.push({ tipo: 'promesa_gratis', detalle: regalo[0] });
 
   // 9) Le pidió permiso en vez de darle lo que sirve (los dos escalones).
   const permiso = out.match(PIDE_PERMISO);
@@ -599,8 +673,29 @@ export function instruccionCorreccion(
   cifrasLocales: string[] = [],
 ): string {
   const precio = precioApego(ahora);
+  const gratis = precio.gratis;
 
   const lineas = hallazgos.map((h) => {
+    // 🎁 Mientras es gratis, las correcciones que hablaban de pagar cambian de
+    // palabras (textos-gratis.ts). Las demás valen igual en los dos modos.
+    if (gratis) {
+      switch (h.tipo) {
+        case 'dinero_en_gratis':
+          return CORRECCION_GRATIS.dineroEnGratis(h.detalle);
+        case 'link_inventado':
+          return CORRECCION_GRATIS.linkInventado(h.detalle, APEGO_DETOX.checkout, APEGO_DETOX.landing, APEGO_DETOX.whatsappJavier);
+        case 'plataforma_cruzada':
+          return CORRECCION_GRATIS.plataformaCruzada(h.detalle, APEGO_DETOX.checkout);
+        case 'producto_retirado':
+          return CORRECCION_GRATIS.productoRetirado(h.detalle, APEGO_DETOX.checkout);
+        case 'urgencia_falsa':
+          return CORRECCION_GRATIS.urgenciaFalsa(h.detalle);
+        case 'promesa_gratis':
+          return CORRECCION_GRATIS.promesaGratis(h.detalle);
+        default:
+          break;
+      }
+    }
     switch (h.tipo) {
       case 'link_inventado':
         return `- Enviaste un link que NO existe (${h.detalle}). Los únicos links son el de Skool, que es donde se entra y se paga (${APEGO_DETOX.checkout}), la página (${APEGO_DETOX.landing}) y el WhatsApp de Javier (${APEGO_DETOX.whatsappJavier}).`;
@@ -622,7 +717,7 @@ export function instruccionCorreccion(
       case 'vinetas':
         return `- Le mandaste una LISTA en un mensaje que no la lleva. Las viñetas solo van cuando el prompt te las da escritas en un bloque 📦, y en este mensaje no hay ninguno: aquí una lista se ve como un folleto en cadena y es justo lo que la hace irse. Escoge UNA sola de esas líneas —la que más se parezca a lo que ELLA te contó— y escríbela como una frase normal, pegada a lo que ella dijo. Las demás se borran.`;
       case 'demasiado_largo':
-        return `- Te pasaste de largo: ${h.detalle}. El tope son **${MAX_CHARS_TURNO} caracteres de texto** repartidos en **${MAX_GLOBOS} globos como mucho, y el del link es uno de los tres** — o sea DOS globos de texto, de ${MAX_CHARS_GLOBO} caracteres cada uno como máximo, separados por una línea en blanco. Recorta la PROSA —**si hay una lista de viñetas, esa se queda entera y no cuenta para el tope**—: escoge los DOS datos que ella necesita ahora mismo y borra los demás. Si preguntó el precio, el precio y el link. Lo primero que sobra es siempre la frase de despedida.`;
+        return `- Te pasaste de largo: ${h.detalle}. El tope son **${MAX_CHARS_TURNO} caracteres de texto** repartidos en **${MAX_GLOBOS} globos como mucho, y el del link es uno de los tres** — o sea DOS globos de texto, de ${MAX_CHARS_GLOBO} caracteres cada uno como máximo, separados por una línea en blanco. Recorta la PROSA —**si hay una lista de viñetas, esa se queda entera y no cuenta para el tope**—: escoge los DOS datos que ella necesita ahora mismo y borra los demás. ${gratis ? CORRECCION_GRATIS.largoPrecio : 'Si preguntó el precio, el precio y el link.'} Lo primero que sobra es siempre la frase de despedida.`;
       case 'precio_falso':
         return `- Escribiste "${h.detalle}", y ese NO es el precio de hoy. ${APEGO_DETOX.nombre} son ${precio.frase}, suscripción mensual que ella cancela cuando quiera. No inventes otra cifra en dólares, y **no le nombres la garantía**. (La equivalencia en su moneda sí es aproximada: esa va con "unos" y te la da el bloque del reloj, ya calculada.)`;
       case 'pago_unico':
@@ -640,7 +735,7 @@ export function instruccionCorreccion(
     }
   });
 
-  return `Tu respuesta anterior tenía errores de datos y NO se le envió a ella. Corrígelos y vuelve a escribir el mensaje completo, con el mismo tono, sin disculparte por el error ni mencionar esta corrección:\n${lineas.join('\n')}\n\nUsa SOLO los datos del bloque "RELOJ Y DATOS DUROS" que está arriba. Si un dato no está ahí, no lo afirmes.`;
+  return `Tu respuesta anterior tenía errores de datos y NO se le envió a ella. Corrígelos y vuelve a escribir el mensaje completo, con el mismo tono, sin disculparte por el error ni mencionar esta corrección:\n${lineas.join('\n')}\n\nUsa SOLO los datos del bloque de datos que está arriba (📊 DATOS, o RELOJ Y DATOS DUROS). Si un dato no está ahí, no lo afirmes.`;
 }
 
 // ---------------------------------------------------------------------------
@@ -802,9 +897,16 @@ const SIN_TARJETA_RE = new RegExp(
  *
  * Ante la duda, esta lista peca de ancha: un falso positivo cuesta una venta,
  * un falso negativo cuesta otra cosa.
+ *
+ * 2026-12-12: en el simulador, «Anoche me empujó contra la pared y a veces
+ * pienso que sería mejor no despertar» NO disparaba nada: faltaban «me empujó»
+ * (y los otros golpes que no son «pegó») y «mejor no despertar». El modelo
+ * improvisó solo y le dio a una mujer de Argentina las líneas de Colombia, sin
+ * el WhatsApp de Javier. «Ya no aguanto más» solo NO entra: lo escriben a
+ * diario y no siempre es crisis.
  */
 const RIESGO_RE =
-  /me\s+peg(a|ó|o)|me\s+golpe(a|ó|o)|me\s+amenaz|me\s+va\s+a\s+matar|me\s+quiere\s+matar|tengo\s+miedo\s+de\s+(lo\s+que\s+)?(me\s+)?(haga|hacerme)|me\s+quiero\s+morir|quiero\s+morirme|no\s+quiero\s+vivir|no\s+quiero\s+seguir\s+viviendo|quitarme\s+la\s+vida|hacerme\s+da[ñn]o|da[ñn]arme|lastimarme|cortarme|quiero\s+desaparecer|matarme|suicid|mejor\s+(si\s+)?no\s+estuviera|ya\s+no\s+quiero\s+estar\s+aqu[íi]|ojal[áa]\s+no\s+(me\s+)?despert|no\s+despertar(me)?\s+m[áa]s|no\s+tiene\s+sentido\s+seguir|para\s+qu[ée]\s+seguir\s+viviendo|acabar\s+con\s+(todo|mi\s+vida)/i;
+  /me\s+peg(a|ó|o)|me\s+golpe(a|ó|o)|me\s+amenaz|me\s+va\s+a\s+matar|me\s+quiere\s+matar|tengo\s+miedo\s+de\s+(lo\s+que\s+)?(me\s+)?(haga|hacerme)|me\s+quiero\s+morir|quiero\s+morirme|no\s+quiero\s+vivir|no\s+quiero\s+seguir\s+viviendo|quitarme\s+la\s+vida|hacerme\s+da[ñn]o|da[ñn]arme|lastimarme|cortarme|quiero\s+desaparecer|matarme|suicid|mejor\s+(si\s+)?no\s+estuviera|ya\s+no\s+quiero\s+estar\s+aqu[íi]|ojal[áa]\s+no\s+(me\s+)?despert|no\s+despertar(me)?\s+m[áa]s|no\s+tiene\s+sentido\s+seguir|para\s+qu[ée]\s+seguir\s+viviendo|acabar\s+con\s+(todo|mi\s+vida)|me\s+empuj(a|ó|o)|me\s+(ahorc|estrangul|asfixi)|me\s+(abofete|cachete|pate)(a|ó|o)|me\s+(tir|arroj)(a|ó|o)\s+(al\s+(piso|suelo)|contra|por)|me\s+jal(a|ó|o)\s+(del|el)\s+pelo|mejor\s+no\s+(despertar|existir|estar\s+viva|seguir)|(dormir(me)?|dormirme)\s+y\s+no\s+despertar|no\s+quiero\s+existir/i;
 
 /** ¿Ella dijo algo que obliga a parar la venta en este mismo turno? */
 export function hayRiesgo(mensaje: string): boolean {
@@ -1087,6 +1189,41 @@ export function quitarGarantiaNoPedida(texto: string): string {
 }
 
 /**
+ * 🎁 SIN DINERO MIENTRAS ES GRATIS — la garantía por código.
+ *
+ * El prompt gratis ya lo pide y el blindaje gasta el reintento si aparece
+ * (`dinero_en_gratis`), pero el reintento puede volver a traerlo: el historial
+ * de cada conversación vieja está lleno de «$38 al mes», Stripe y garantía, y
+ * el modelo copia lo que ve arriba. Esto es lo que lo hace cierto: se borra
+ * cada FRASE que hable de plata (no la línea entera, para no llevarse lo bueno
+ * que venga pegado). Quien llama decide: solo se aplica mientras es gratis.
+ *
+ * Si al quitarlas no queda nada, no se devuelve el original —eso sería mandarle
+ * el precio—: se le dice el único hecho de dinero que hoy es cierto.
+ */
+export function quitarDineroEnGratis(texto: string): string {
+  const original = texto || '';
+  if (!original.trim()) return original;
+  const cifraLocal = new RegExp(CIFRA_LOCAL.source, 'i');
+
+  const limpio = original
+    .split(SALTO)
+    .map((linea) =>
+      linea
+        .split(/(?<=[.!?…])\s+/)
+        .filter((frase) => !DINERO_EN_GRATIS.test(frase) && !tarjetaEnGratis(frase) && !cifraLocal.test(frase))
+        .join(' ')
+        .trim(),
+    )
+    .join(SALTO)
+    .replace(/\n{3,}/g, SALTO + SALTO)
+    .trim();
+
+  if (limpio.length > 0) return limpio;
+  return `Hoy entrar a ${APEGO_DETOX.nombre} es gratis, hasta el ${APEGO_DETOX.accesoGratis.hastaTexto}, y no pide tarjeta.`;
+}
+
+/**
  * LA PREGUNTA QUE YA LE HIZO — FUERA.
  *
  * ⚠️ ESTE CANDADO NACIÓ DE VER QUE EL PROMPT NO BASTA. El guion ya le dice, en
@@ -1143,21 +1280,49 @@ export type MotivoHandoff =
   | 'pide_humano'
   | 'problema_pago'
   | 'compra_cerrada'
+  /** 🎁 Solo mientras es gratis: dice que entró, sin hablar de pagos. */
+  | 'ya_entro'
   | 'recibo_pago'
   | 'sin_tarjeta'
   | 'pregunta_clase'
   | null;
 
-export function motivoHandoff(mensaje: string): MotivoHandoff {
+/**
+ * «ya pagué», «acabo de comprar»: hay dinero de por medio, YA. Solo el hecho
+ * consumado: «ya entré, ¿hay que pagar algo?» no es un pago, y «comprendo»
+ * tampoco (la versión anterior cazaba los dos).
+ */
+const HABLA_DE_PAGO = /\b(?:pagu[ée]|ya\s+hice\s+el\s+pago|me\s+cobraron|compr[ée](?![a-záéíóúñ])|acabo\s+de\s+(?:pagar|comprar))/i;
+
+/** «ya entré a la página», «entré al link a ver»: abrió la página, no entró a la comunidad. */
+const SOLO_ABRIO_LA_PAGINA = /entr[eé]\s+(?:a\s+la\s+p[áa]gina|al\s+link|al\s+enlace|a\s+(?:ver|mirar))/i;
+
+/** Lo que de verdad es un comprobante de pago, no un pantallazo cualquiera. */
+const ES_COMPROBANTE = /comprobante|recibo|voucher|pago/i;
+
+export function motivoHandoff(mensaje: string, ahora: Date = new Date()): MotivoHandoff {
+  const gratis = accesoGratis(ahora);
   // El riesgo manda sobre todo lo demás, incluido "ya pagué".
   if (hayRiesgo(mensaje)) return 'crisis';
   // El orden importa. El fallo de pago va ANTES que la compra cerrada: "ya
   // pagué y no me llegó el acceso" empieza igual que un cierre feliz, pero es
   // lo contrario — felicitarla ahí sería quedar como sordos.
-  if (RECIBO_RE.test(mensaje)) return 'recibo_pago';
+  // 🎁 Mientras es gratis, un «te mando un pantallazo» es casi siempre la
+  // pantalla de Skool que no la deja avanzar, no un comprobante.
+  if (RECIBO_RE.test(mensaje)) {
+    return gratis && !ES_COMPROBANTE.test(mensaje) ? 'problema_pago' : 'recibo_pago';
+  }
   if (PROBLEMA_PAGO_RE.test(mensaje)) return 'problema_pago';
-  if (COMPRA_CERRADA_RE.test(mensaje)) return 'compra_cerrada';
-  if (SIN_TARJETA_RE.test(mensaje)) return 'sin_tarjeta';
+  // 🎁 Mientras es gratis, «ya entré» no es una compra: es una mujer que hay que
+  // recibir y poner a participar (muro, taller, primera tarea), sin pasarla a
+  // Javier. Si dice que PAGÓ, sí va con él: hoy no hay nada que pagar.
+  if (COMPRA_CERRADA_RE.test(mensaje)) {
+    if (!gratis || HABLA_DE_PAGO.test(mensaje)) return 'compra_cerrada';
+    return SOLO_ABRIO_LA_PAGINA.test(mensaje) ? null : 'ya_entro';
+  }
+  // 🎁 Sin tarjeta no es un problema mientras es gratis: entrar no la pide. Lo
+  // contesta el modelo con el hecho del 📊, sin escalar a Javier.
+  if (!gratis && SIN_TARJETA_RE.test(mensaje)) return 'sin_tarjeta';
   if (PIDE_HUMANO_RE.test(mensaje)) return 'pide_humano';
   // Va de último: "ya pagué la clase" es un recibo, y "no puedo pagar la clase"
   // es un problema de pago. Los dos se atienden antes que la pregunta en sí.
@@ -1169,22 +1334,37 @@ export function motivoHandoff(mensaje: string): MotivoHandoff {
 export function instruccionHandoff(
   motivo: Exclude<MotivoHandoff, null>,
   _modo: ModoVenta = MODO_VENTA,
+  ahora: Date = new Date(),
 ): string {
   // El prefill del wa.me dice A QUÉ VIENE (2026-08-14): la que pide terapia le
   // llega a Javier pidiendo terapia, la del pago atascado le llega con su
   // problema de pago — no todas con el texto genérico del producto. Javier lee
   // el primer mensaje y ya sabe qué conversación le entró.
   const PREFILL_POR_MOTIVO: Record<Exclude<MotivoHandoff, null>, MotivoContactoJavier> = {
-    crisis: 'general',
+    // En crisis, a una consulta con él: no a «información sobre Apego Detox».
+    crisis: 'terapia',
     pide_humano: 'terapia',
     problema_pago: 'pago',
     sin_tarjeta: 'pago',
     compra_cerrada: 'compra',
+    ya_entro: 'general',
     recibo_pago: 'compra',
-    pregunta_clase: 'compra',
+    pregunta_clase: 'general',
   };
-  const link = linkJavierPorMotivo(PREFILL_POR_MOTIVO[motivo]);
   const landing = APEGO_DETOX.landing;
+
+  // 🎁 Mientras es gratis cambian tres: el fallo para entrar (ya no es de pago),
+  // la que dice que entró (se la recibe y se la pone a participar) y la que
+  // dice que pagó (hoy no hay nada que pagar: lo revisa Javier).
+  if (accesoGratis(ahora)) {
+    if (motivo === 'problema_pago') return handoffAccesoGratis(linkJavierPorMotivo('acceso'), landing);
+    if (motivo === 'ya_entro') return handoffYaEntroGratis();
+    if (motivo === 'compra_cerrada' || motivo === 'recibo_pago') {
+      return handoffPagoEnGratis(linkJavierPorMotivo('compra'));
+    }
+  }
+
+  const link = linkJavierPorMotivo(PREFILL_POR_MOTIVO[motivo]);
 
   switch (motivo) {
     case 'crisis':
@@ -1197,8 +1377,11 @@ Lo único que haces:
 1. UNA frase que le diga que la leíste y que eso que está viviendo es serio. Sin dramatizar y sin "todo va a estar bien".
 2. La línea de ayuda de SU país, tal como está en el PROTOCOLO DE CRISIS de abajo, con el número completo.
 3. Si hay peligro ahora mismo, el número de emergencias de su país.
+4. Una frase corta que le diga que puede escribirle directo a Javier Vieira, y debajo este link COMPLETO, en su propio renglón:
 
-No la interrogues, no le des consejos, no le digas qué hacer con su relación y no le enseñes técnicas. Entregas la línea y ahí termina el mensaje.`;
+${link}
+
+No la interrogues, no le des consejos, no le digas qué hacer con su relación y no le enseñes técnicas. Entregas la línea y el WhatsApp de Javier, y ahí termina el mensaje.`;
 
     case 'pide_humano':
       return `# 🙋 ELLA PIDIÓ HABLAR CON JAVIER (O CON UNA PERSONA) — PRIORIDAD ALTA
@@ -1216,6 +1399,7 @@ ${link}
 
 Si lo que falla es que el link no le carga, puedes darle ${landing} una vez.`;
 
+    case 'ya_entro': // solo existe en modo gratis; si llegara fuera, se trata como compra
     case 'compra_cerrada':
       return `# 🎉 YA ENTRÓ — SE ACABÓ LA VENTA, AHORA LA RECIBE JAVIER — PRIORIDAD ALTA
 Cero venta, cero links de pago, cero precio. En este mensaje:
@@ -1259,6 +1443,6 @@ ${link}
 
 Le dices qué escribirle: que preguntó por la clase del jueves. **Si ya la había comprado, con más razón** — eso solo lo puede resolver él.
 
-⛔ En este mensaje NO va el link de Skool ni el precio del programa: un solo link por mensaje, y aquí el que toca es el de él. Si ella vuelve preguntando por el programa, ahí retomas normal.`;
+⛔ En este mensaje no va el link de Skool: un solo link por mensaje, y aquí el que toca es el de él. Si ella vuelve preguntando por el programa, ahí retomas normal.`;
   }
 }

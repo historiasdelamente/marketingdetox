@@ -11,9 +11,11 @@
  *   $env:MSG="hola"; npx vitest run __tests__/_chat-manual.test.ts
  *   $env:RESET="1"   → empieza una conversación nueva
  *   $env:PAIS="+52…" → simula que escribe desde otro país
+ *   $env:AHORA="2027-01-05T10:00:00-05:00" → simula otra fecha (p. ej. ya sin acceso gratis)
+ *   $env:CHAT_ESTADO y $env:CHAT_SALIDA → otros archivos, para llevar varias conversaciones a la vez
  *
  * Lee la conversación de `chat-estado.json` y escribe lo que ella vería en
- * `chat-salida.txt`.
+ * `chat-salida.txt`, con el uso de tokens y del caché de cada llamada.
  */
 import fs from 'fs';
 import path from 'path';
@@ -29,6 +31,7 @@ import {
   quitarLinkRepetido,
   quitarPreguntaDeFreno,
   quitarVentaEnCrisis,
+  quitarDineroEnGratis,
 } from '@/lib/whatsapp/blindaje';
 import { analizarConversacion, pideElLink, preguntaPorGarantia, preguntaQueIncluye, tandaDeVinetas, type Turno } from '@/lib/whatsapp/guion';
 import { haySenalDeDuda, leerIntencion } from '@/lib/whatsapp/intencion';
@@ -37,8 +40,9 @@ import { aplicarFormato } from '@/lib/whatsapp/formato';
 import { normalizarNegritas, partirEnGlobos } from '@/lib/whatsapp/manychat';
 import { tasas } from '@/lib/whatsapp/moneda';
 import { paisDeElla } from '@/lib/whatsapp/paises';
-import { cifrasLocalesValidas, diasTallerPara, precioApego } from '@/lib/whatsapp/programa';
+import { accesoGratis, cifrasLocalesValidas, diasTallerPara, precioApego } from '@/lib/whatsapp/programa';
 import { extraerDatosParaPrueba } from '@/lib/whatsapp/paula';
+import * as paulaMod from '@/lib/whatsapp/paula';
 import { buildSystemPrompt, callOpenRouter, type WaUser } from '@/lib/whatsapp/paula';
 
 // --- .env.local a mano: vitest no lo carga como sí hace Next ---
@@ -54,8 +58,15 @@ try {
   // sin .env.local no hay conversación posible; el test se salta igualmente
 }
 
-const ESTADO = path.join(process.cwd(), 'chat-estado.json');
-const SALIDA = path.join(process.cwd(), 'chat-salida.txt');
+const ESTADO = process.env.CHAT_ESTADO || path.join(process.cwd(), 'chat-estado.json');
+const SALIDA = process.env.CHAT_SALIDA || path.join(process.cwd(), 'chat-salida.txt');
+
+/** Una línea con lo que costó la última llamada y cuánto salió del caché. */
+function uso(etiqueta: string): string {
+  const u = paulaMod.ultimoUsoOpenRouter;
+  if (!u) return `📈 ${etiqueta}: sin datos de uso`;
+  return `📈 ${etiqueta}: ${u.modelo} · prompt ${u.prompt ?? '?'} tk (caché leído ${u.cacheLeido ?? 0}, escrito ${u.cacheEscrito ?? 0}) · respuesta ${u.respuesta ?? '?'} tk · US$${u.costo ?? '?'} · fin=${u.fin ?? '?'}`;
+}
 
 type Estado = {
   historial: Array<{ role: 'user' | 'assistant'; content: string }>;
@@ -95,10 +106,12 @@ describe('conversación manual con Paula', () => {
     const estado = cargar();
     const paisPrevio = estado.usuaria.pais;
     const telefono = process.env.PAIS || '+573001112233';
-    const ahora = new Date();
+    const ahora = process.env.AHORA ? new Date(process.env.AHORA) : new Date();
+    const gratis = accesoGratis(ahora);
     const out: string[] = [];
+    out.push(`🤖 MODELO: ${process.env.PAULA_MODEL || 'google/gemini-3.7-flash (por defecto)'} · ${gratis ? 'ACCESO GRATIS' : 'modo de pago'} · prompt ${process.env.PAULA_PROMPT === 'v2' ? 'v2' : 'v1'}`);
 
-    const handoff = motivoHandoff(mensaje);
+    const handoff = motivoHandoff(mensaje, ahora);
     const escalon = escalonDe();
     const esPrimerTurno = !estado.historial.some((m) => m.role === 'assistant');
     const tabla = await tasas();
@@ -139,6 +152,7 @@ describe('conversación manual con Paula', () => {
 
     const mensajes = [...estado.historial, { role: 'user', content: mensaje }];
     let respuesta = await callOpenRouter(systemPrompt, mensajes);
+    out.push(uso('1ª llamada'));
 
     // [SILENCIO] (solo v2) — el mismo tratamiento que processPaulaMessage: el
     // código verifica la doble condición antes de conceder el no-envío.
@@ -172,7 +186,7 @@ describe('conversación manual con Paula', () => {
 `);
 
     const diasTaller = diasTallerPara(ahora, telefono, estado.usuaria.pais);
-    const cifras = cifrasLocalesValidas(precioApego(ahora).monto, tabla);
+    const cifras = gratis ? [] : cifrasLocalesValidas(precioApego(ahora).monto, tabla);
     let auditoria = auditarRespuesta(sinMarcas(respuesta), ahora, escalon, diasTaller, cifras, estado.usuaria.name, explicandoElPrograma);
     if (auditoria.hallazgos.length > 0) {
       out.push(`⚠️  BLINDAJE: ${auditoria.hallazgos.map((h) => `${h.tipo} («${h.detalle}»)`).join(', ')}`);
@@ -182,6 +196,7 @@ describe('conversación manual con Paula', () => {
         { role: 'assistant', content: respuesta },
         { role: 'user', content: instruccionCorreccion(auditoria.hallazgos, escalon, ahora, diasTaller, cifras) },
       ]);
+      out.push(uso('reintento'));
       const segunda = auditarRespuesta(sinMarcas(reintento), ahora, escalon, diasTaller, cifras, estado.usuaria.name, explicandoElPrograma);
       if (segunda.texto && segunda.hallazgos.length <= auditoria.hallazgos.length) {
         respuesta = reintento;
@@ -218,6 +233,8 @@ describe('conversación manual con Paula', () => {
     // producción sí borra — o sea, mentiría a favor del bot, que es justo de lo
     // que avisa la cabecera de este archivo.
     if (!preguntaPorGarantia(mensaje)) final = quitarGarantiaNoPedida(final);
+    // Sin dinero mientras es gratis — mismo candado y mismo orden que producción.
+    if (gratis) final = aplicarFormato(quitarDineroEnGratis(final), explicandoElPrograma);
 
     if (handoff === 'pregunta_clase') final = aplicarFormato(dejarSoloJavier(final), explicandoElPrograma);
     if (handoff === 'crisis') final = quitarVentaEnCrisis(final);

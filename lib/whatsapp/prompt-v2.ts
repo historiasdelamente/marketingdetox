@@ -31,14 +31,17 @@ import fs from 'fs';
 import path from 'path';
 import {
   APEGO_DETOX,
+  accesoGratis,
   bloqueMoneda,
+  hechosAccesoGratis,
   horarioParaElla,
   linkJavier,
   precioApego,
   proximoEncuentro,
   type TablaTasas,
 } from './programa';
-import { detectarPais, paisPorIso } from './paises';
+import { PROMPT_V2_GRATIS, datosV2Gratis } from './textos-gratis';
+import { detectarPais, fechaLarga, hora12, paisPorIso } from './paises';
 import { analizarConversacion, type Turno } from './guion';
 import { bloquePendiente } from './pendiente';
 import { instruccionHandoff, type MotivoHandoff } from './blindaje';
@@ -234,9 +237,34 @@ function bloqueDatosV2(
       ? `talleres ${suyo.texto} — ESA ES LA HORA DE ELLA, ya convertida (cada taller tiene la suya, no coinciden). Dísela así, sin nombrar la de Colombia.${suyo.cambiaDia ? ' (En Colombia alguno cae otro día: el día que le dices es el SUYO.)' : ''}`
       : `talleres ${encuentros.horarioTexto} HORA COLOMBIA — no sabes su país: dilo así de explícito y pregúntale de dónde escribe.`;
 
+  const hoy = new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', dateStyle: 'full', timeStyle: 'short' }).format(ahora);
+
+  // 🎁 MIENTRAS ES GRATIS: el mismo esqueleto sin precio, sin monedas, sin
+  // garantía y sin el bloque 💳 de Stripe. Las palabras, en textos-gratis.ts.
+  if (precio.gratis) {
+    return datosV2Gratis({
+      hoy,
+      horario,
+      hechos: hechosAccesoGratis(ahora),
+      modulos,
+      horasSemana: encuentros.horasSemana,
+      duracionHoras: encuentros.duracionHoras,
+      plataforma: encuentros.plataforma,
+      landing,
+      checkout,
+      proximoTaller:
+        suPais && !suPais.zonaAmbigua
+          ? `es el ${fechaLarga(encuentro.inicio, suPais.tz)}, ${hora12(encuentro.inicio, suPais.tz)} (hora de ella)`
+          : `es el ${encuentro.fecha}, ${encuentro.horaTexto} (hora Colombia)`,
+      linkJavierTerapia: linkJavier('terapia'),
+      linkJavierAcceso: linkJavier('acceso'),
+      linkJavierGeneral: linkJavier('general'),
+    });
+  }
+
   return `# 📊 DATOS — LOS CALCULÓ EL SISTEMA, SON LA VERDAD. Ni un número ni un link salen de otro lado.
 
-- Hoy: ${new Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', dateStyle: 'full', timeStyle: 'short' }).format(ahora)} (Colombia).
+- Hoy: ${hoy} (Colombia).
 - Se entra HOY, desde el celular: no hay fecha de inicio ni lista de espera.
 - ${horario}
 - PRECIO: ${precio.frase} — mensual, cancela cuando quiera. ${precio.enLanzamiento ? `Lanzamiento vivo: quedan ${precio.diasRestantes} días, después $${precio.antes}.` : 'No hay descuento ni fecha límite: no los insinúes.'}
@@ -270,14 +298,18 @@ ${bloqueMoneda(precio.monto, telefono, tasasUSD, paisIso)}
 // 🧾 + 🔁 — el ledger: qué ya se le dio, y los últimos mensajes de Paula.
 // ---------------------------------------------------------------------------
 
-function bloqueLedgerV2(historial: Turno[], mensajeDeElla: string): string {
+function bloqueLedgerV2(historial: Turno[], mensajeDeElla: string, gratis = false): string {
   const e = analizarConversacion([...historial, { role: 'user' as const, content: mensajeDeElla }]);
 
+  // En modo gratis el precio y la garantía no existen: lo que se le dio es que
+  // es gratis. Si en esta misma conversación se le dio un precio ANTES (vino
+  // en agosto, vuelve en diciembre), eso es un hecho que Paula necesita saber.
   const dado = [
     e.sabeQueEs && 'qué es el programa',
     e.tieneLink && 'un link',
-    e.sabePrecio && 'el precio',
-    e.sabeGarantia && 'la garantía',
+    !gratis && e.sabePrecio && 'el precio',
+    !gratis && e.sabeGarantia && 'la garantía',
+    gratis && e.sabeQueEsGratis && 'que es gratis hasta el 31 de diciembre',
     e.ofrecioCartilla && 'la cartilla (ya se la ofreciste)',
   ].filter(Boolean);
 
@@ -289,6 +321,9 @@ function bloqueLedgerV2(historial: Turno[], mensajeDeElla: string): string {
   const lineas: string[] = [];
   if (dado.length) {
     lineas.push(`# 🧾 YA LE DISTE: ${dado.join(' · ')}. No lo repitas si no lo pide.`);
+  }
+  if (gratis && e.sabePrecio && !e.sabeQueEsGratis) {
+    lineas.push('Antes, en esta conversación, se le dio un precio. Hoy entrar es gratis hasta el 31 de diciembre: si vuelve a salir, díselo así.');
   }
   if (e.citaFutura) {
     lineas.push(`Ella nombró un momento futuro: «${e.citaFutura}». Eso es un sí con fecha — no la empujes por encima.`);
@@ -304,14 +339,42 @@ ${ultimos.join('\n')}`);
 // El conocimiento v2 y el protocolo de crisis — cargados de archivo, cacheados.
 // ---------------------------------------------------------------------------
 
+/**
+ * Los trozos que solo valen en un modo. En el .md van entre
+ * `<!-- solo-pago -->…<!-- /solo-pago -->` y `<!-- solo-gratis -->…<!-- /solo-gratis -->`:
+ * mientras es gratis se borran los de pago (y al revés), y las marcas no
+ * viajan nunca al modelo.
+ */
+export function filtrarPorModo(texto: string, gratis: boolean): string {
+  const fuera = gratis ? 'solo-pago' : 'solo-gratis';
+  const dentro = gratis ? 'solo-gratis' : 'solo-pago';
+  return texto
+    .replace(new RegExp(`<!--\\s*${fuera}\\s*-->[\\s\\S]*?<!--\\s*/${fuera}\\s*-->\\n?`, 'g'), '')
+    .replace(new RegExp(`<!--\\s*/?${dentro}\\s*-->\\n?`, 'g'), '')
+    .replace(/\n{3,}/g, '\n\n');
+}
+
+const conocimientoPorModo: { gratis: string | null; pago: string | null } = { gratis: null, pago: null };
+function conocimientoV2(gratis = false): string {
+  const clave = gratis ? 'gratis' : 'pago';
+  if (conocimientoPorModo[clave] === null) {
+    conocimientoPorModo[clave] = filtrarPorModo(conocimientoV2Crudo(), gratis);
+  }
+  return conocimientoPorModo[clave] as string;
+}
+
 let conocimientoV2Cache: string | null = null;
-function conocimientoV2(): string {
+function conocimientoV2Crudo(): string {
   if (conocimientoV2Cache !== null) return conocimientoV2Cache;
   try {
-    const crudo = fs.readFileSync(
-      path.join(process.cwd(), 'content', 'PAULA-CONOCIMIENTO-V2.md'),
-      'utf-8',
-    );
+    // ⚠️ LOS SALTOS SE NORMALIZAN A \n (2026-12-12). En un checkout de Windows
+    // (git con autocrlf) el .md llega con \r\n: 61 caracteres de más que el
+    // modelo no necesita y que hacían fallar el fusible de tamaño solo en esa
+    // máquina (23.260 contra 23.199 en Linux). El prompt tiene que ser el mismo
+    // byte a byte en cualquier máquina.
+    const crudo = fs
+      .readFileSync(path.join(process.cwd(), 'content', 'PAULA-CONOCIMIENTO-V2.md'), 'utf-8')
+      .replace(/\r\n/g, '\n');
     // El preámbulo editorial (el "borrador para firma", el porqué de cada
     // cambio) es para Javier, no para el modelo: se recorta al cargar. Al
     // modelo le llega desde el primer título de contenido.
@@ -333,10 +396,9 @@ let crisisCache: string | null = null;
 function protocoloCrisis(): string {
   if (crisisCache !== null) return crisisCache;
   try {
-    crisisCache = fs.readFileSync(
-      path.join(process.cwd(), 'agents-source', 'prompts', 'whatsapp', '03_protocolo_crisis.md'),
-      'utf-8',
-    );
+    crisisCache = fs
+      .readFileSync(path.join(process.cwd(), 'agents-source', 'prompts', 'whatsapp', '03_protocolo_crisis.md'), 'utf-8')
+      .replace(/\r\n/g, '\n');
   } catch {
     crisisCache = '';
   }
@@ -393,16 +455,20 @@ export function buildSystemPromptV2(
   const historial = opciones.historial ?? [];
   const mensaje = opciones.mensajeDeElla ?? '';
 
+  // 🎁 Hasta el 31-dic-2026 (hora Colombia) corre el prompt del acceso gratis;
+  // desde el 1 de enero vuelve solo PROMPT_V2, que no se tocó.
+  const gratis = accesoGratis(ahora);
+
   // ⚠️ El handoff va PRIMERO: es la única pieza que es orden y no hecho.
   const bloques: string[] = [];
   if (opciones.handoff) {
-    bloques.push(instruccionHandoff(opciones.handoff));
+    bloques.push(instruccionHandoff(opciones.handoff, undefined, ahora));
   }
 
-  bloques.push(PROMPT_V2);
+  bloques.push(gratis ? PROMPT_V2_GRATIS : PROMPT_V2);
   bloques.push(bloqueDatosV2(ahora, telefono, opciones.tasas, user.pais ?? null));
 
-  const ledger = bloqueLedgerV2(historial, mensaje);
+  const ledger = bloqueLedgerV2(historial, mensaje, gratis);
   if (ledger) bloques.push(ledger);
 
   const pendiente = bloquePendiente(historial, mensaje);
@@ -413,19 +479,28 @@ export function buildSystemPromptV2(
     user.name ? `Se llama ${user.name}.` : 'Todavía no sabes su nombre.',
     user.situacion_resumen ? `Lo que ha contado hasta ahora (memoria de conversaciones previas): ${user.situacion_resumen}` : '',
     user.funnel_stage === 'compradora'
-      ? 'YA ES ALUMNA del programa: cero venta, solo acompañamiento.'
+      ? gratis
+        ? 'YA ESTÁ ADENTRO del programa: no la invites a entrar; acompáñala a participar (sus primeros pasos están en 📊).'
+        : 'YA ES ALUMNA del programa: cero venta, solo acompañamiento.'
       : '',
   ]
     .filter(Boolean)
     .join('\n');
   bloques.push(`# 👩 QUIÉN TE ESCRIBE\n${quien}`);
 
-  const conocimiento = conocimientoV2();
+  const conocimiento = conocimientoV2(gratis);
   if (conocimiento) bloques.push(conocimiento);
 
   if (opciones.handoff === 'crisis') {
     const crisis = protocoloCrisis();
-    if (crisis) bloques.push(`# PROTOCOLO DE CRISIS (PRIORIDAD MÁXIMA)\n${crisis}`);
+    // SU país, dicho aquí mismo: sin esto el modelo le pegaba la lista de
+    // líneas de todos los países (simulador, 2026-12-12: a una mujer con
+    // número de Argentina le llegó el 911 rotulado «México»).
+    const suPais = paisPorIso(user.pais ?? null) ?? detectarPais(telefono);
+    const dondeEsta = suPais
+      ? `Ella escribe desde ${suPais.nombre}: dale SOLO las líneas de ${suPais.nombre} que están abajo, no la lista de todos los países. Si su país no está abajo, el número de emergencias de su país.`
+      : 'No sabes su país: dale el número de emergencias de su país y pregúntale desde dónde escribe para darle la línea que le toca.';
+    if (crisis) bloques.push(`# PROTOCOLO DE CRISIS (PRIORIDAD MÁXIMA)\n${dondeEsta}\n\n${crisis}`);
   }
 
   return bloques.join(SEP);

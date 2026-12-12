@@ -11,6 +11,7 @@ import {
   instruccionHandoff,
   motivoHandoff,
   quitarVentaEnCrisis,
+  quitarDineroEnGratis,
   type MotivoHandoff,
 } from './blindaje';
 import { conocimientoPara } from './conocimiento';
@@ -21,6 +22,7 @@ import { escalonDe, instruccionEscalon, type Escalon } from './escalera';
 import { aplicarFormato } from './formato';
 import {
   APEGO_DETOX,
+  accesoGratis,
   bloqueContexto,
   cifrasLocalesValidas,
   diasTallerPara,
@@ -902,7 +904,9 @@ Empieza SIEMPRE por lo que va a lograr, y solo después —si cabe— por cómo 
 
 **Te pide que le cuentes del programa ("cuéntame", "dame información")** → se lo cuentas AHORA, completo y con el link. JAMÁS "cuando me digas te cuento" — ella YA lo dijo, y hacerla pedirlo dos veces es perder la venta.
 
-**Pregunta el precio** → ahí sí: las dos cifras y el link. Sin garantía y sin nada más.
+${montoUSD === 0
+  ? '**Pregunta el precio** → hoy entrar es gratis hasta el 31 de diciembre y no pide tarjeta: díselo así, sin cifras, y el link.'
+  : '**Pregunta el precio** → ahí sí: las dos cifras y el link. Sin garantía y sin nada más.'}
 
 **Pregunta cuándo son los talleres** → es pregunta de COMPRA, está midiendo si le cabe en la vida. Los días y la hora de ELLA están calculados arriba: dáselos sin rodeos.
 
@@ -912,11 +916,15 @@ Empieza SIEMPRE por lo que va a lograr, y solo después —si cabe— por cómo 
 
 **Perdió el link** → se lo mandas y ya. No te vuelvas a presentar.
 
-**"Lo voy a pensar"** → una sola pregunta: si la frena el dinero o la duda de que le sirva a ella. Al segundo "no" claro, la sueltas con cariño.
+${montoUSD === 0
+  ? '**"Lo voy a pensar"** → sin presión: le dejas el link y la puerta abierta. Al segundo "no" claro, la sueltas con cariño.'
+  : '**"Lo voy a pensar"** → una sola pregunta: si la frena el dinero o la duda de que le sirva a ella. Al segundo "no" claro, la sueltas con cariño.'}
 
 **Pregunta por la clase del jueves** → una línea (los talleres ahora son parte del programa, dos por semana) y **le pasas el WhatsApp de Javier Vieira** para que él se lo confirme. Ahí no va el link de Skool.
 
-**No tiene tarjeta** → no inventes otra forma de pagar. Le pasas el WhatsApp de Javier Vieira.
+${montoUSD === 0
+  ? '**No tiene tarjeta** → no la necesita: entrar es gratis y solo pide crear su cuenta en Skool.'
+  : '**No tiene tarjeta** → no inventes otra forma de pagar. Le pasas el WhatsApp de Javier Vieira.'}
 
 **Dice algo grave** → se acaba la venta ahí mismo. El protocolo de abajo manda sobre todo.
 
@@ -949,14 +957,18 @@ ${tandaVinetas > 0 ? '' : `**Ella:** sí… todos los días, llevamos 9 años
 > [el link]
 
 `}**Ella:** y cuánto vale?
-> Son ${ejemploPrecio(montoUSD, precioLocalFrase)}, es mensual y la cancelas cuando quieras.
+${montoUSD === 0
+  ? `> Hoy entrar es gratis, hasta el 31 de diciembre, y no pide tarjeta: solo creas tu cuenta en Skool.
+>
+> [el link]`
+  : `> Son ${ejemploPrecio(montoUSD, precioLocalFrase)}, es mensual y la cancelas cuando quieras.
 >
 > [el link]
 
 **Ella:** me interesa pero ahorita no tengo
 > Te entiendo, y no te voy a insistir.
 >
-> Solo dime una cosa para no dejarte con la duda equivocada: ¿es la plata, o que no estás segura de que esto te sirva a ti?
+> Solo dime una cosa para no dejarte con la duda equivocada: ¿es la plata, o que no estás segura de que esto te sirva a ti?`}
 
 # ❌ ASÍ NO
 ❌ Una lista de DOLORES, aunque sea de tres líneas. **Nunca, en ningún mensaje.** (Lo que hay adentro sí va en lista, y solo cuando te lo pida el bloque 📦. Su dolor, jamás: eso se le dice en una frase.)
@@ -1273,7 +1285,7 @@ export function buildSystemPrompt(
     pais && opciones.tasas ? precioLocal(montoUSD, pais.moneda, opciones.tasas).frase : '';
 
   // Escalado a Javier: va antes que todo, para que no lo tape la venta.
-  const handoff = opciones.handoff ? instruccionHandoff(opciones.handoff, escalon) + '\n\n---\n\n' : '';
+  const handoff = opciones.handoff ? instruccionHandoff(opciones.handoff, escalon, ahora) + '\n\n---\n\n' : '';
 
   // EL GUION va ARRIBA DEL TODO, pegado al reloj: es lo primero que tiene que
   // leer, porque decide qué mensaje escribe. Si fuera al final, competiría con
@@ -1702,6 +1714,21 @@ async function extraerDatos(
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * Lo que costó la última llamada, para el simulador y el diagnóstico: tokens,
+ * cuántos vinieron del caché del proveedor (si lo hay), el costo y el motivo de
+ * fin. Solo se lee; no cambia nada de la llamada.
+ */
+export let ultimoUsoOpenRouter: {
+  modelo: string;
+  prompt: number | null;
+  respuesta: number | null;
+  cacheLeido: number | null;
+  cacheEscrito: number | null;
+  costo: number | null;
+  fin: string | null;
+} | null = null;
+
 export async function callOpenRouter(systemPrompt: string, messages: Array<{ role: string; content: string }>): Promise<string> {
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
@@ -1790,6 +1817,15 @@ export async function callOpenRouter(systemPrompt: string, messages: Array<{ rol
       }
 
       const data = await response.json();
+      ultimoUsoOpenRouter = {
+        modelo: model,
+        prompt: data.usage?.prompt_tokens ?? null,
+        respuesta: data.usage?.completion_tokens ?? null,
+        cacheLeido: data.usage?.prompt_tokens_details?.cached_tokens ?? null,
+        cacheEscrito: data.usage?.prompt_tokens_details?.cache_write_tokens ?? null,
+        costo: data.usage?.cost ?? null,
+        fin: data.choices?.[0]?.native_finish_reason ?? data.choices?.[0]?.finish_reason ?? null,
+      };
       return data.choices[0]?.message?.content || '';
     } catch (err) {
       lastErr = err;
@@ -1886,7 +1922,12 @@ export async function processPaulaMessage(
   }
 
   // Confirmación de compra dicha por ella.
-  if (user.funnel_stage !== 'compradora' && COMPRA_USER_RE.test(userMessage)) {
+  // 🎁 Mientras es gratis, «ya entré» también la hace alumna (motivoHandoff
+  // ya descarta «ya entré a la página»).
+  if (
+    user.funnel_stage !== 'compradora' &&
+    (COMPRA_USER_RE.test(userMessage) || motivoHandoff(userMessage) === 'ya_entro')
+  ) {
     updates.funnel_stage = 'compradora';
   }
 
@@ -1906,7 +1947,10 @@ export async function processPaulaMessage(
   };
   const ahora = new Date();
   // ¿pide a Javier, ya pagó, mandó el comprobante, no tiene tarjeta, falló el pago?
-  const handoff = motivoHandoff(userMessage);
+  const handoff = motivoHandoff(userMessage, ahora);
+  // 🎁 Hasta el 31-dic-2026 (hora Colombia) Apego Detox es gratis: nada de
+  // dinero sale de aquí. Desde el 1 de enero vuelve solo el modo de pago.
+  const gratis = accesoGratis(ahora);
 
   // Un solo producto desde el 2026-08-05: siempre Apego Detox (ver escalera.ts).
   const escalon = escalonDe();
@@ -1960,7 +2004,8 @@ export async function processPaulaMessage(
   // como inventado y la corrección la mandaba al día equivocado.
   const diasTaller = diasTallerPara(ahora, telefono, paisDicho);
   // Las conversiones ciertas de hoy: si Paula dice otra, se la inventó.
-  const cifras = cifrasLocalesValidas(precioApego(ahora).monto, tasasHoy);
+  // (Mientras es gratis no hay cifra válida: cualquier moneda sobra.)
+  const cifras = gratis ? [] : cifrasLocalesValidas(precioApego(ahora).monto, tasasHoy);
 
   // ¿Le tocan viñetas en este turno? Se le pregunta a la MISMA función que armó
   // el prompt — no se recalcula aquí. Cuando eran dos cálculos separados,
@@ -2062,6 +2107,14 @@ export async function processPaulaMessage(
   // misma excepcion que el link: si ELLA la pregunto, no se toca nada.
   if (!preguntaPorGarantia(userMessage)) {
     paulaResponse = quitarGarantiaNoPedida(paulaResponse);
+  }
+
+  // 🎁 MIENTRAS ES GRATIS, NI UNA FRASE DE DINERO. Javier, 2026-12-12: ni
+  // precio, ni Stripe, ni tarjeta, ni garantía, ni cancelar suscripción. El
+  // prompt lo pide y el blindaje gasta el reintento; esto es lo que lo hace
+  // cierto aunque el reintento también falle.
+  if (gratis) {
+    paulaResponse = aplicarFormato(quitarDineroEnGratis(paulaResponse), explicandoElPrograma);
   }
 
   // LA PREGUNTA DEL FRENO NO EXISTE — SIEMPRE, SIN CONDICIONES.

@@ -34,6 +34,8 @@ export type EstadoVenta = {
   sabePrecio: boolean;
   /** Ya le nombró la garantía. */
   sabeGarantia: boolean;
+  /** Ya le dijo que entrar es gratis (modo acceso gratis, hasta el 31-dic-2026). */
+  sabeQueEsGratis: boolean;
   /** Ya le dijo que se entra hoy, sin esperar. */
   sabeQueEsHoy: boolean;
   /** Objeciones que ELLA ha puesto, en el orden en que salieron. */
@@ -75,6 +77,7 @@ const TIENE_LINK = new RegExp(
 );
 const SABE_PRECIO = /\$\s?\d|\d+\s*d[óo]lares|al mes/i;
 const SABE_GARANTIA = /garant[íi]a|se te devuelve|devoluci[óo]n/i;
+const SABE_GRATIS = /\bgratis\b|sin costo|no (te )?cuesta nada|no pide tarjeta|sin tarjeta/i;
 const ES_HOY = /hoy mismo|entras hoy|sin esperar|no hay que esperar|apenas entras/i;
 /** «tengo una cartilla…», «¿a qué correo te la mando?» — lo escribió Paula. */
 const OFRECIO_CARTILLA = /cartilla|a qu[ée] correo/i;
@@ -149,6 +152,7 @@ export function analizarConversacion(historial: Turno[]): EstadoVenta {
     tieneLink: TIENE_LINK.test(todoPaula),
     sabePrecio: SABE_PRECIO.test(todoPaula),
     sabeGarantia: SABE_GARANTIA.test(todoPaula),
+    sabeQueEsGratis: SABE_GRATIS.test(todoPaula),
     sabeQueEsHoy: ES_HOY.test(todoPaula),
     objeciones: OBJECIONES.filter((o) => deElla.some((m) => o.patron.test(m))).map((o) => o.clave),
     vecesQuePregunto: dePaula.filter((m) => PREGUNTA_FRENO.test(m)).length,

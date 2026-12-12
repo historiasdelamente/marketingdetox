@@ -51,6 +51,7 @@ import {
   type Pais,
 } from './paises';
 import { precioLocal, type Tasas } from './moneda';
+import { hechosGratis } from './textos-gratis';
 
 /** Las tasas del día, o una tabla pelada (lo que usan los tests). */
 export type TablaTasas = Tasas | Record<string, number>;
@@ -132,6 +133,43 @@ export const APEGO_DETOX = {
     precioPromo: 20,
     /** Verificado contra el botón JOIN de Skool el 2026-08-15: $38/month. */
     precioNormal: 38,
+  },
+
+  /**
+   * ═══════════════════════════════════════════════════════════════════════
+   * 🎁 ACCESO GRATIS HASTA EL 31 DE DICIEMBRE DE 2026 — decisión de Javier.
+   *
+   * La comunidad de Skool muestra "Free" (leído el 2026-12-12) y la página
+   * dice «Gratis hasta el 31 de diciembre de 2026». Mientras dure, Paula NO
+   * dice precio, ni Stripe, ni tarjeta, ni "menos que un café", ni garantía,
+   * ni cancelar suscripción: el cierre pasa a ser «entra gratis a la
+   * comunidad en Skool y participa» (presentarse en el muro, ir a los
+   * talleres en vivo, hacer la primera tarea).
+   *
+   * ⚠️ LA FECHA ES FIJA Y EN UTC: medianoche del 31 de diciembre en Colombia
+   * (UTC-5, sin horario de verano) son las 05:00 UTC del 1 de enero. A partir
+   * de ese instante `precioApego()` vuelve sola al precio normal y TODO lo de
+   * dinero (prompt, blindaje, GET de estado) vuelve a lo de antes, sin tocar
+   * nada. Para alargarlo se cambia SOLO esta fecha, y la de la web
+   * (`desing_web/src/config/apegoDetox.ts`, GRATIS_*), que tienen que decir lo
+   * mismo.
+   *
+   * Es una fecha real, así que Paula PUEDE decirla. Lo que no puede es
+   * inventar cupos, plazos distintos o lo que pase después de esa fecha.
+   * ═══════════════════════════════════════════════════════════════════════
+   */
+  accesoGratis: {
+    /**
+     * Desde cuándo: el día en que Javier lo decidió, 2026-12-12 a las 00:00
+     * hora Colombia. Solo sirve para que una fecha anterior (los tests, una
+     * conversación vieja que se audita) se siga midiendo con el precio que
+     * corría entonces.
+     */
+    inicioISO: '2026-12-12T05:00:00Z',
+    /** 2026-12-31 a las 24:00 hora Colombia = 2027-01-01 a las 05:00 UTC. */
+    finISO: '2027-01-01T05:00:00Z',
+    /** Cómo se dice la fecha. Va así en la página: que coincidan. */
+    hastaTexto: '31 de diciembre de 2026',
   },
 
   /**
@@ -281,12 +319,15 @@ export const APEGO_DETOX = {
 // el chat de Paula.
 // ---------------------------------------------------------------------------
 
-export type MotivoContactoJavier = 'terapia' | 'pago' | 'compra' | 'general';
+export type MotivoContactoJavier = 'terapia' | 'pago' | 'compra' | 'acceso' | 'general';
 
 const PREFILL_JAVIER: Record<MotivoContactoJavier, string> = {
   terapia: 'Hola Javier, vengo de hablar con Paula y quisiera una consulta contigo',
   pago: 'Hola Javier, vengo de hablar con Paula, quiero entrar a Apego Detox y el pago no me deja avanzar',
   compra: 'Hola Javier, ya hice el pago de Apego Detox y necesito ayuda con mi acceso',
+  // Mientras el acceso es gratis no hay pago que se atasque: lo que se atasca
+  // es entrar (crear la cuenta en Skool, el botón que no carga).
+  acceso: 'Hola Javier, vengo de hablar con Paula, quiero entrar gratis a Apego Detox y Skool no me deja avanzar',
   general: 'Hola Javier, quiero información sobre Apego Detox o una cita contigo',
 };
 
@@ -383,29 +424,73 @@ export function proximoEncuentro(ahora: Date): Ocurrencia {
 // ---------------------------------------------------------------------------
 
 export type PrecioVigente = {
+  /**
+   * true mientras dura el ACCESO GRATIS (hasta el 31-dic-2026, hora Colombia).
+   * Cuando es true, `monto` es 0 y nada de dinero se le dice a ella: ni precio,
+   * ni conversión, ni tarjeta, ni garantía, ni suscripción.
+   */
+  gratis: boolean;
   /** true mientras el lanzamiento sigue vivo. */
   enLanzamiento: boolean;
-  /** El número que Paula puede afirmar hoy: el de lanzamiento o el normal. */
+  /** El número que Paula puede afirmar hoy: 0 si es gratis, el de lanzamiento o el normal. */
   monto: number;
-  /** "$38 USD al mes" — armado una sola vez, para no armarlo mal en cada sitio. */
+  /** "$38 USD al mes" o "gratis hasta el 31 de diciembre de 2026" — armado una sola vez. */
   frase: string;
   /** El precio tachado. `null` cuando ya no hay promoción que mostrar. */
   antes: number | null;
-  /** Días de calendario que le quedan (0 = hoy es el último). */
+  /** Días de calendario que le quedan al lanzamiento o al acceso gratis (0 = hoy es el último). */
   diasRestantes: number;
 };
+
+/** ¿Está vivo el acceso gratis en este instante? Va del 2026-12-12 al 2027-01-01 a las 05:00 UTC. */
+export function accesoGratis(ahora: Date): boolean {
+  const t = ahora.getTime();
+  return (
+    t >= new Date(APEGO_DETOX.accesoGratis.inicioISO).getTime() &&
+    t < new Date(APEGO_DETOX.accesoGratis.finISO).getTime()
+  );
+}
+
+/**
+ * Cuántos días de calendario (hora Colombia) le quedan al acceso gratis:
+ * el 31 de diciembre da 0 («hoy es el último día»), el 30 da 1. Fuera de la
+ * ventana, 0. Se cuenta contra el último instante del 31, no contra el 1 de
+ * enero a las 00:00, para que el 31 no diga «queda 1 día».
+ */
+export function diasGratisRestantes(ahora: Date): number {
+  if (!accesoGratis(ahora)) return 0;
+  const ultimoInstante = new Date(new Date(APEGO_DETOX.accesoGratis.finISO).getTime() - 1);
+  return Math.max(0, diasDeCalendario(ahora, ultimoInstante, TZ_COLOMBIA));
+}
 
 /**
  * Qué precio está vigente en este instante y cuánto le queda al lanzamiento.
  * La urgencia sale de aquí: es una fecha real, no una frase de venta.
+ *
+ * Mientras dura el acceso gratis manda eso, por encima de cualquier
+ * lanzamiento: monto 0 y la frase del acceso gratis. Al terminar, esta función
+ * vuelve sola al precio de siempre — que es lo único que hace falta para que
+ * Paula, el blindaje y el GET de estado vuelvan a cobrar.
  */
 export function precioApego(ahora: Date): PrecioVigente {
+  if (accesoGratis(ahora)) {
+    return {
+      gratis: true,
+      enLanzamiento: false,
+      monto: 0,
+      frase: `gratis hasta el ${APEGO_DETOX.accesoGratis.hastaTexto}`,
+      antes: null,
+      diasRestantes: diasGratisRestantes(ahora),
+    };
+  }
+
   const { finISO, precioPromo, precioNormal } = APEGO_DETOX.lanzamiento;
   const fin = new Date(finISO);
   const enLanzamiento = ahora <= fin;
   const monto = enLanzamiento ? precioPromo : precioNormal;
 
   return {
+    gratis: false,
     enLanzamiento,
     monto,
     frase: `$${monto} USD al mes`,
@@ -497,6 +582,22 @@ ${tabla}
   return `${comun}
 👉 **LA SUYA (${pais.nombre}): $${montoUSD} USD son ${local.frase} al mes.** Se lo dices con las dos cifras juntas: *"son $${montoUSD} al mes, ${local.frase}"*.
 🌎 Si ELLA te dice que está en otro país, o te pregunta por otra moneda, usas la de esa lista — lo que ella diga manda sobre lo que diga su número de teléfono.`;
+}
+
+/**
+ * 🎁 LOS HECHOS DEL ACCESO GRATIS, ya calculados. Los usan los dos prompts (el
+ * v2 en su 📊 y el v1 en el reloj) para que digan exactamente lo mismo.
+ *
+ * Solo hechos: la fecha real, cuántos días quedan, que entrar no pide tarjeta,
+ * y lo que NO sabe (qué pasa desde el 1 de enero). Nada de cómo venderlo.
+ */
+export function hechosAccesoGratis(ahora: Date): string {
+  const dias = diasGratisRestantes(ahora);
+  const cuanto =
+    dias === 0 ? 'HOY es el último día' : dias === 1 ? 'mañana es el último día' : `quedan ${dias} días`;
+  // Las palabras viven en textos-gratis.ts, con el resto de lo que el modelo
+  // lee en modo gratis; aquí solo se calculan los hechos.
+  return hechosGratis({ nombre: APEGO_DETOX.nombre, hastaTexto: APEGO_DETOX.accesoGratis.hastaTexto, cuanto });
 }
 
 /** Su país y su hora, o la advertencia de que no lo sabemos. */
@@ -699,6 +800,26 @@ export function bloqueContexto(
 👉 **Preguntar cuándo son es una pregunta de COMPRA, no de curiosidad**: está mirando si le cabe en la vida. Contéstale el día y la hora sin rodeos — esconderlo es perderla.
 ⛔ Lo que NO le das es la FECHA del próximo, con su número y su mes: eso es de las que ya están adentro, y citarla a un día al que todavía no puede entrar es prometerle algo que no tiene. **El horario de cada semana SÍ; la fecha concreta NO.**`;
 
+  // 🎁 MIENTRAS EL ACCESO ES GRATIS, todo lo de dinero de este bloque se
+  // sustituye por los hechos del acceso gratis. Al terminar la ventana,
+  // `precio.gratis` vuelve a false y sale exactamente lo de antes.
+  const dinero = precio.gratis
+    ? hechosAccesoGratis(ahora)
+    : `${lanzamiento}
+${bloqueMoneda(precio.monto, telefono, tasasUSD, paisIso)}
+Es SUSCRIPCIÓN mensual y cancela cuando quiera: NUNCA digas "pago único". **Eso —que es mensual y que la cancela cuando quiera— es lo que va pegado al precio**, y es lo que le quita el miedo a poner la tarjeta.
+
+⛔ **TÚ NO OFRECES LA GARANTÍA.** No la uses como argumento: ni con el precio, ni para vencer una duda, ni para cerrar. Aunque exista y aunque venga a mano. Decisión de Javier Vieira, 2026-08-08.
+✅ **PERO SI ELLA LA PREGUNTA, SE LA CONFIRMAS:** son ${garantiaDias} días. Está publicada en la página y en los términos — negársela a quien pregunta sería mentirle sobre su dinero.`;
+
+  const puertaSkool = precio.gratis
+    ? `🚪 **El de Skool (${checkout}) es cuando ella ya quiere entrar**: cuando dice que sí o pide el link para entrar. Ahí va directo y sin rodeos — es donde se une gratis.`
+    : `💳 **El de Skool (${checkout}) es SOLO cuando ella ya va a pagar**: cuando dice que sí, cuando pregunta cómo se paga, cuando pide el link para entrar. Ahí va directo y sin rodeos — es el único sitio donde se cobra.`;
+
+  const comoSePaga = precio.gratis
+    ? `🪪 Entrar no pide tarjeta: es gratis hasta el ${APEGO_DETOX.accesoGratis.hastaTexto}. Si algo no le deja avanzar, eso lo resuelve Javier Vieira y se la pasas.`
+    : `🪪 Se paga con tarjeta, dentro de Skool. **Si te dice que no tiene tarjeta, no le inventes otra forma de pagar**: eso lo resuelve Javier Vieira y se la pasas.`;
+
   return `# ⏰ RELOJ Y DATOS DUROS — LO CALCULÓ EL SISTEMA, ES LA VERDAD
 No lo deduzcas ni lo calcules: ya viene resuelto. Léelo y úsalo tal cual.
 
@@ -706,28 +827,23 @@ ${hoy}
 SE ENTRA HOY, desde el celular y a cualquier hora: no hay fecha de inicio ni nada que esperar. Nunca la cites a un día ni le preguntes si "te espera".
 
 ${bloqueEncuentros}
-${lanzamiento}
-${bloqueMoneda(precio.monto, telefono, tasasUSD, paisIso)}
-Es SUSCRIPCIÓN mensual y cancela cuando quiera: NUNCA digas "pago único". **Eso —que es mensual y que la cancela cuando quiera— es lo que va pegado al precio**, y es lo que le quita el miedo a poner la tarjeta.
-
-⛔ **TÚ NO OFRECES LA GARANTÍA.** No la uses como argumento: ni con el precio, ni para vencer una duda, ni para cerrar. Aunque exista y aunque venga a mano. Decisión de Javier Vieira, 2026-08-08.
-✅ **PERO SI ELLA LA PREGUNTA, SE LA CONFIRMAS:** son ${garantiaDias} días. Está publicada en la página y en los términos — negársela a quien pregunta sería mentirle sobre su dinero.
+${dinero}
 
 ## 🔗 EL LINK
 👉 **Por defecto le mandas la página: ${landing}** — está en español, ahí ve el programa entero explicado y desde ahí mismo entra. Es la primera puerta, y es la que no la asusta.
-💳 **El de Skool (${checkout}) es SOLO cuando ella ya va a pagar**: cuando dice que sí, cuando pregunta cómo se paga, cuando pide el link para entrar. Ahí va directo y sin rodeos — es el único sitio donde se cobra.
+${puertaSkool}
 ⛔ **Nunca las dos en el mismo mensaje.** Un mensaje, un link.
 
 ✍️ **CÓMO SE LO PRESENTAS.** El link nunca cae seco. Justo antes va una línea corta que lo invita con educación y termina con la manito 👉 — *"Puedes ingresar aquí 👉"*, *"Te dejo el acceso por aquí 👉"*, *"Aquí puedes entrar cuando quieras 👉"*. Escoge una y varíala entre mensajes; la misma frase calcada dos veces se nota. **La manito va SIEMPRE**, y va pegada al final de esa línea, no dentro del globo del link.
 🔁 Se lo vuelves a mandar cada vez que le sirva (si vuelve al día siguiente, si se le perdió). Un link que hay que buscar hacia arriba en el chat es una venta perdida.
-🪪 Se paga con tarjeta, dentro de Skool. **Si te dice que no tiene tarjeta, no le inventes otra forma de pagar**: eso lo resuelve Javier Vieira y se la pasas.
+${comoSePaga}
 
 ## 🚪 «¿Y CÓMO ME UNO?» — CONTÉSTALE ESTO, QUE ELLA NO SABE NADA
 Cuando pregunta cómo se une NO te está pidiendo un trámite: te está preguntando **a qué se va a unir**. Contestarle solo el horario la deja igual de perdida que antes de preguntar, y ahí se va.
 
 Va en este orden, y cabe en dos globos:
 
-**1. Dónde queda y qué va a ver al abrir el link.** La comunidad vive en una plataforma que se llama **Skool**. Al entrar ve la página del grupo con un botón que dice **UNIRSE**; al darle, Skool le pide **crear su cuenta —nombre, apellido, correo y una contraseña—** y después la tarjeta. Son dos minutos, desde el celular, y queda adentro al instante: no hay lista de espera, no hay fecha de inicio y no tiene que descargar nada.
+**1. Dónde queda y qué va a ver al abrir el link.** La comunidad vive en una plataforma que se llama **Skool**. Al entrar ve la página del grupo con un botón que dice **UNIRSE**; al darle, Skool le pide **crear su cuenta —nombre, apellido, correo y una contraseña—**${precio.gratis ? '' : ' y después la tarjeta'}. Son dos minutos, desde el celular, y queda adentro al instante: no hay lista de espera, no hay fecha de inicio y no tiene que descargar nada.
 
 👉 **Nómbrale el paso de la cuenta ANTES de que se lo encuentre.** Ella espera pagar y entrar; si le aparece un formulario que le pide contraseña sin avisar, piensa que se equivocó de sitio y se sale. Avisado en media frase —*"te va a pedir crear tu cuenta con tu correo, es rápido"*— deja de ser un obstáculo.
 ⛔ Y "Skool" hay que explicarlo siempre: para ella es una palabra que no ha oído nunca, y una palabra rara sin explicar es una razón para no hacer clic.

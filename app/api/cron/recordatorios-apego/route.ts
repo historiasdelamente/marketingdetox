@@ -28,6 +28,7 @@ import { TZ_COLOMBIA, detectarPais, fechaLarga, hora12, paisPorIso } from '@/lib
 import { precioLocal, tasas } from '@/lib/whatsapp/moneda';
 import type { TablaTasas } from '@/lib/whatsapp/programa';
 import { APEGO, bloqueContextoApego, proximoEncuentro } from '@/lib/whatsapp/apego-detox';
+import { accesoGratis } from '@/lib/whatsapp/programa';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -324,6 +325,16 @@ async function handle(req: NextRequest) {
     return NextResponse.json({
       status: 'apagado',
       motivo: 'copy con la pregunta del freno prohibida — pendiente de reescritura (fase 7 del plan v2)',
+    });
+  }
+
+  // 🎁 2026-12-12: mientras Apego Detox es gratis (hasta el 31-dic-2026), este
+  // cron no sale aunque alguien lo encienda: todo su copy vende precio, tarjeta
+  // y garantía, que en este tiempo Paula no puede decir.
+  if (accesoGratis(new Date())) {
+    return NextResponse.json({
+      status: 'apagado',
+      motivo: 'acceso gratis hasta el 31 de diciembre: el copy de este cron habla de precio y garantía',
     });
   }
 

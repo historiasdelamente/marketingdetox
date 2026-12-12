@@ -3,7 +3,7 @@ import { processPaulaMessage } from '@/lib/whatsapp/paula';
 import { encolarMensaje, estadoBuffer } from '@/lib/whatsapp/buffer';
 import { SIN_OIDO, transcribirAudio, transcripcionDisponible } from '@/lib/whatsapp/audio';
 import { higienizarEntrada } from '@/lib/whatsapp/entrada';
-import { APEGO_DETOX, precioApego, proximoEncuentro } from '@/lib/whatsapp/programa';
+import { APEGO_DETOX, accesoGratis, precioApego, proximoEncuentro } from '@/lib/whatsapp/programa';
 import { precioLocal, tasas } from '@/lib/whatsapp/moneda';
 
 /**
@@ -133,6 +133,8 @@ export async function GET() {
   const encuentro = proximoEncuentro(ahora);
   const precio = precioApego(ahora);
   const tabla = await tasas();
+  const gratis = accesoGratis(ahora);
+  const promptV2 = process.env.PAULA_PROMPT === 'v2';
 
   return NextResponse.json({
     status: 'ok',
@@ -146,10 +148,30 @@ export async function GET() {
     // Un solo producto desde el 2026-08-05: la clase del jueves se retiró y los
     // talleres en vivo pasaron a ser parte del programa (ver programa.ts).
     vendiendo: `${APEGO_DETOX.nombre} (Skool) — producto único`,
-    modelo: process.env.PAULA_MODEL || 'openai/gpt-4.1-mini (por defecto)',
+    // El modelo que de verdad corre: el de PAULA_MODEL o, si no está, el
+    // default del código (paula.ts). Antes el rótulo decía gpt-4.1-mini aunque
+    // el default real del código fuera Gemini. Solo se corrige el rótulo: el
+    // modelo lo decide la variable de EasyPanel.
+    modelo: process.env.PAULA_MODEL || 'google/gemini-3.7-flash (por defecto)',
+    modelo_extractor: process.env.PAULA_EXTRACT_MODEL || 'google/gemini-3.7-flash (por defecto)',
+    prompt: promptV2 ? 'v2' : 'v1 (rollback)',
+    // 🎁 El acceso gratis solo está escrito entero en el prompt v2. Si alguien
+    // quita PAULA_PROMPT=v2 mientras es gratis, el v1 todavía trae ejemplos de
+    // precio: el blindaje los caza, pero esto avisa desde fuera.
+    ...(gratis && !promptV2
+      ? { aviso: 'ACCESO GRATIS activo con el prompt v1: pon PAULA_PROMPT=v2 en EasyPanel' }
+      : {}),
     oido: transcripcionDisponible() ? 'audios activos' : 'audios sin transcriptor',
     apego_detox: {
       precio: precio.frase,
+      acceso_gratis: gratis
+        ? {
+            activo: true,
+            hasta: `${APEGO_DETOX.accesoGratis.hastaTexto}, medianoche hora Colombia`,
+            termina_utc: APEGO_DETOX.accesoGratis.finISO,
+            quedan_dias: precio.diasRestantes,
+          }
+        : { activo: false, terminó_utc: APEGO_DETOX.accesoGratis.finISO },
       lanzamiento: precio.enLanzamiento
         ? `vivo, quedan ${precio.diasRestantes} días (después $${precio.antes})`
         : 'terminado',
@@ -157,18 +179,21 @@ export async function GET() {
       talleres: `${APEGO_DETOX.encuentros.horasSemana} h/semana (${APEGO_DETOX.encuentros.diasTexto})`,
       proximo_encuentro: `${encuentro.frase} (${encuentro.fecha}, ${encuentro.horaTexto} Colombia)`,
       en_vivo_ahora: encuentro.enVivo,
-      pago: 'Skool',
+      pago: gratis ? 'no aplica: se entra gratis en Skool, sin tarjeta' : 'Skool',
     },
     // Sirve para ver de un vistazo si la tasa viva entró o si está corriendo con
     // el respaldo: si estas cifras se quedan clavadas, la API no está llegando.
-    moneda: {
-      CO: precioLocal(precio.monto, 'COP', tabla).frase,
-      MX: precioLocal(precio.monto, 'MXN', tabla).frase,
-      PE: precioLocal(precio.monto, 'PEN', tabla).frase,
-      CL: precioLocal(precio.monto, 'CLP', tabla).frase,
-      AR: precioLocal(precio.monto, 'ARS', tabla).frase,
-      ES: precioLocal(precio.monto, 'EUR', tabla).frase,
-    },
+    // Mientras es gratis no hay nada que convertir (y Paula no da cifras).
+    moneda: gratis
+      ? 'no aplica mientras el acceso es gratis'
+      : {
+          CO: precioLocal(precio.monto, 'COP', tabla).frase,
+          MX: precioLocal(precio.monto, 'MXN', tabla).frase,
+          PE: precioLocal(precio.monto, 'PEN', tabla).frase,
+          CL: precioLocal(precio.monto, 'CLP', tabla).frase,
+          AR: precioLocal(precio.monto, 'ARS', tabla).frase,
+          ES: precioLocal(precio.monto, 'EUR', tabla).frase,
+        },
     buffer: estadoBuffer(),
     timestamp: ahora.toISOString(),
   });

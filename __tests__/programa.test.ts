@@ -153,7 +153,10 @@ describe('el precio se calcula, no se escribe', () => {
   it('HOY el lanzamiento está cerrado', () => {
     const p = precioApego(new Date());
     expect(p.enLanzamiento).toBe(false);
-    expect(p.monto).toBe(NORMAL);
+    // 🎁 Del 2026-12-12 al 31-dic-2026 el acceso es gratis: el monto de hoy es 0.
+    // Fuera de esa ventana, el normal. Lo que este test cuida no cambia: que
+    // nadie deje viva una promoción con el reloj real.
+    expect(p.monto).toBe(p.gratis ? 0 : NORMAL);
     expect(p.antes).toBe(null);
   });
 

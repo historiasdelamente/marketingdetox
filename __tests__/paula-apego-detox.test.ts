@@ -311,9 +311,11 @@ describe('handoff a Javier — los cinco casos', () => {
   });
 
   it('cerró la venta', () => {
-    expect(motivoHandoff('ya pagué')).toBe('compra_cerrada');
-    expect(motivoHandoff('acabo de inscribirme 💛')).toBe('compra_cerrada');
-    const instruccion = instruccionHandoff('compra_cerrada', 'apego');
+    // Con precio (agosto). En modo gratis «acabo de inscribirme» es 'ya_entro':
+    // ver paula-acceso-gratis.test.ts.
+    expect(motivoHandoff('ya pagué', VIERNES_31)).toBe('compra_cerrada');
+    expect(motivoHandoff('acabo de inscribirme 💛', VIERNES_31)).toBe('compra_cerrada');
+    const instruccion = instruccionHandoff('compra_cerrada', 'apego', VIERNES_31);
     // Desde el 2026-08-14 el wa.me lleva el prefill del MOTIVO: la que acaba
     // de pagar le llega a Javier diciendo que pagó, no pidiendo información.
     expect(instruccion).toContain('https://wa.me/573001681053?text=');
@@ -322,16 +324,16 @@ describe('handoff a Javier — los cinco casos', () => {
   });
 
   it('mandó el comprobante', () => {
-    expect(motivoHandoff('te mando el comprobante')).toBe('recibo_pago');
-    expect(motivoHandoff('aquí está el pantallazo del pago')).toBe('recibo_pago');
-    expect(instruccionHandoff('recibo_pago', 'apego')).toContain('no verificas pagos');
+    expect(motivoHandoff('te mando el comprobante', VIERNES_31)).toBe('recibo_pago');
+    expect(motivoHandoff('aquí está el pantallazo del pago', VIERNES_31)).toBe('recibo_pago');
+    expect(instruccionHandoff('recibo_pago', 'apego', VIERNES_31)).toContain('no verificas pagos');
   });
 
   it('no tiene tarjeta', () => {
-    expect(motivoHandoff('no tengo tarjeta de crédito')).toBe('sin_tarjeta');
-    expect(motivoHandoff('puedo pagar de otra forma?')).toBe('sin_tarjeta');
+    expect(motivoHandoff('no tengo tarjeta de crédito', VIERNES_31)).toBe('sin_tarjeta');
+    expect(motivoHandoff('puedo pagar de otra forma?', VIERNES_31)).toBe('sin_tarjeta');
 
-    const orden = instruccionHandoff('sin_tarjeta', 'apego');
+    const orden = instruccionHandoff('sin_tarjeta', 'apego', VIERNES_31);
     // Nunca se inventa un método de pago ni se recibe plata por WhatsApp.
     expect(orden).toMatch(/inventes formas de pago/);
     expect(orden).toMatch(/recibas dinero por WhatsApp/);

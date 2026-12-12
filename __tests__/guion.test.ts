@@ -167,8 +167,11 @@ describe('la conversación de Nedith: leerla de verdad', () => {
   ];
 
   it('escala a Javier las cuatro veces, aunque nunca diga "no tengo tarjeta"', () => {
+    // Fecha de agosto: con precio. Mientras el acceso es gratis (diciembre de
+    // 2026) no hay nada que pagar y esto ya no escala — ver paula-acceso-gratis.
+    const AGOSTO = new Date('2026-08-06T15:00:00Z');
     for (const frase of LAS_CUATRO) {
-      expect(motivoHandoff(frase), frase).toBe('sin_tarjeta');
+      expect(motivoHandoff(frase, AGOSTO), frase).toBe('sin_tarjeta');
     }
   });
 

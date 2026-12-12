@@ -9,7 +9,7 @@ COPY package.json package-lock.json ./
 RUN npm ci
 
 # Copy app code (bust cache on each deploy)
-ARG CACHE_BUST=2026-08-15-la-confesion
+ARG CACHE_BUST=2026-12-12-apego-gratis
 # Y ademas viaja al contenedor, para poder preguntarle en caliente que build corre.
 ENV CACHE_BUST=$CACHE_BUST
 
